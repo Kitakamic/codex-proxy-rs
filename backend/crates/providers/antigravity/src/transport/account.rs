@@ -26,6 +26,8 @@ pub(crate) struct AccountInfo {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct IneligibleTier {
     #[serde(default)]
+    pub(crate) tier_id: Option<String>,
+    #[serde(default)]
     pub(crate) reason_code: Option<String>,
 }
 
@@ -70,14 +72,18 @@ impl AccountInfo {
             .unwrap_or("LEGACY")
     }
 
-    fn ineligible_reasons(&self) -> Vec<&str> {
+    fn ineligible_reasons(&self, tier_id: &str) -> Vec<&str> {
         self.ineligible_tiers
             .iter()
+            .filter(|tier| tier.tier_id.as_deref().is_none_or(|id| id == tier_id))
             .filter_map(|tier| tier.reason_code.as_deref())
             .filter(|reason| !reason.trim().is_empty())
             .collect()
     }
 }
+
+// 免费或 Workspace 账号完成 onboarding 后可能不返回项目，使用共享的 Antigravity 消费项目
+const FALLBACK_PROJECT: &str = "aicode-consumers";
 
 pub(crate) const GOOGLE_ONE_AI: &str = "GOOGLE_ONE_AI";
 
@@ -159,7 +165,8 @@ impl CloudCodeClient {
         if valid_project(&info.project) {
             return Ok(info);
         }
-        let reasons = info.ineligible_reasons();
+        let tier = info.onboard_tier_id().to_owned();
+        let reasons = info.ineligible_reasons(&tier);
         if !reasons.is_empty() {
             return Err(sent(ProviderErrorKind::PermissionDenied).with_diagnostic(
                 ProviderDiagnostic::new(format!(
@@ -168,12 +175,18 @@ impl CloudCodeClient {
                 )),
             ));
         }
-        let tier = info.onboard_tier_id().to_owned();
-        info.project = self.onboard_user(token, &tier).await?;
+        info.project = self
+            .onboard_user(token, &tier)
+            .await?
+            .unwrap_or_else(|| FALLBACK_PROJECT.to_owned());
         Ok(info)
     }
 
-    async fn onboard_user(&self, token: &str, tier_id: &str) -> Result<String, ProviderError> {
+    async fn onboard_user(
+        &self,
+        token: &str,
+        tier_id: &str,
+    ) -> Result<Option<String>, ProviderError> {
         for _ in 0..5 {
             let operation: OnboardUser = control(
                 self.post("onboardUser", token)
@@ -190,11 +203,10 @@ impl CloudCodeClient {
             )
             .await?;
             if operation.done {
-                let project = operation
+                return Ok(operation
                     .project()
                     .filter(|project| valid_project(project))
-                    .ok_or_else(|| sent(ProviderErrorKind::Protocol))?;
-                return Ok(project.to_owned());
+                    .map(str::to_owned));
             }
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         }
@@ -244,18 +256,17 @@ fn project_id<'de, D>(deserializer: D) -> Result<String, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Project {
-        Id(String),
-        Object { id: String },
-    }
-
-    Ok(Option::<Project>::deserialize(deserializer)?
-        .map(|project| match project {
-            Project::Id(id) | Project::Object { id } => id,
-        })
-        .unwrap_or_default())
+    Ok(
+        match Option::<serde_json::Value>::deserialize(deserializer)? {
+            Some(serde_json::Value::String(id)) => id,
+            Some(serde_json::Value::Object(project)) => project
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            _ => String::new(),
+        },
+    )
 }
 
 fn valid_project(project: &str) -> bool {

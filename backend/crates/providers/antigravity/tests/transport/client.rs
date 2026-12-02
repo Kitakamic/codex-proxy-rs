@@ -397,6 +397,48 @@ async fn workspace_account_without_project_reports_ineligible_tier() {
     );
 }
 
+#[tokio::test]
+async fn workspace_account_ignores_ineligible_non_default_tier_and_uses_fallback_project() {
+    let server = MockServer::start().await;
+    let profile =
+        profile::default_profile(&ReleaseService::new(crate::support::profile::cache()).unwrap());
+    let client = CloudCodeClient::new(&server.uri().parse().unwrap(), None, &profile).unwrap();
+    Mock::given(method("POST"))
+        .and(path("/v1internal:loadCodeAssist"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "allowedTiers": [
+                {"id":"standard-tier","name":"Antigravity","isDefault":true}
+            ],
+            "ineligibleTiers": [
+                {"tierId":"free-tier","reasonCode":"UNSUPPORTED_LOCATION"}
+            ]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1internal:onboardUser"))
+        .and(body_json(json!({
+            "tierId":"standard-tier",
+            "metadata":{
+                "ideType":"ANTIGRAVITY",
+                "platform":"PLATFORM_UNSPECIFIED",
+                "pluginType":"GEMINI"
+            }
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "done": true,
+            "response": {"cloudaicompanionProject": {}}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let info = client.account_info("fixture").await.unwrap();
+    assert_eq!(info.project, "aicode-consumers");
+    assert_eq!(info.default_allowed_tier().unwrap().id, "standard-tier");
+}
+
 async fn compressed_response(status: u16, body: &[u8], media: &str) -> ResponseTemplate {
     use tokio::io::AsyncWriteExt;
     let mut compressed = Vec::new();
