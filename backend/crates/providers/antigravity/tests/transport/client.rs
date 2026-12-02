@@ -14,7 +14,7 @@ use gateway_core::{
 use serde_json::json;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
-    matchers::{header, method, path, query_param},
+    matchers::{body_json, header, method, path, query_param},
 };
 
 fn cloud_code_client(origin: &url::Url) -> CloudCodeClient {
@@ -323,6 +323,70 @@ async fn incomplete_stream_fails_without_charging_even_with_usage() {
         server.verify().await;
         server.reset().await;
     }
+}
+
+#[tokio::test]
+async fn workspace_account_onboards_missing_project_with_default_tier() {
+    let server = MockServer::start().await;
+    let profile =
+        profile::default_profile(&ReleaseService::new(crate::support::profile::cache()).unwrap());
+    let client = CloudCodeClient::new(&server.uri().parse().unwrap(), None, &profile).unwrap();
+    Mock::given(method("POST"))
+        .and(path("/v1internal:loadCodeAssist"))
+        .and(body_json(json!({"metadata":{"ideType":"ANTIGRAVITY"}})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "allowedTiers": [
+                {"id":"free-tier","name":"Antigravity","isDefault":true}
+            ]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1internal:onboardUser"))
+        .and(body_json(json!({
+            "tierId":"free-tier",
+            "metadata":{
+                "ideType":"ANTIGRAVITY",
+                "platform":"PLATFORM_UNSPECIFIED",
+                "pluginType":"GEMINI"
+            }
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "done": true,
+            "response": {
+                "cloudaicompanionProject": {"id":"aicode-consumers"}
+            }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let info = client.account_info("fixture").await.unwrap();
+    assert_eq!(info.project, "aicode-consumers");
+    assert_eq!(info.default_allowed_tier().unwrap().id, "free-tier");
+}
+
+#[tokio::test]
+async fn workspace_account_without_project_reports_ineligible_tier() {
+    let server = MockServer::start().await;
+    let profile =
+        profile::default_profile(&ReleaseService::new(crate::support::profile::cache()).unwrap());
+    let client = CloudCodeClient::new(&server.uri().parse().unwrap(), None, &profile).unwrap();
+    Mock::given(method("POST"))
+        .and(path("/v1internal:loadCodeAssist"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "ineligibleTiers":[{"reasonCode":"VALIDATION_REQUIRED"}]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let error = client.account_info("fixture").await.err().unwrap();
+    assert_eq!(
+        error.kind(),
+        gateway_core::error::ProviderErrorKind::PermissionDenied
+    );
 }
 
 async fn compressed_response(status: u16, body: &[u8], media: &str) -> ResponseTemplate {

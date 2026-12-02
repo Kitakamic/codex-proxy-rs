@@ -48,7 +48,6 @@ fn authorization_link_separates_secret_state_and_pkce() {
             "https://www.googleapis.com/auth/cloud-platform",
             "https://www.googleapis.com/auth/cclog",
             "https://www.googleapis.com/auth/experimentsandconfigs",
-            "https://www.googleapis.com/auth/aicode",
         ]
         .into()
     );

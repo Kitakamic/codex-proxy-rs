@@ -138,9 +138,10 @@ impl Document {
         catalog: &Catalog,
         summary: QuotaSummary,
     ) -> Result<Self, serde_json::Error> {
+        let fallback_tier = info.default_allowed_tier();
         let (tier, plan_description) = match info.paid_tier {
             Some(paid) => (Some(paid.tier), paid.description),
-            None => (info.current_tier, None),
+            None => (info.current_tier.or(fallback_tier), None),
         };
         Ok(Self {
             sampled_at: None,
