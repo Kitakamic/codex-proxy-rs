@@ -1,17 +1,32 @@
 //! Cloud Code 账号套餐、分组额度与模型额度的原生合同
 
 use super::{CloudCodeClient, client::control, failure::sent};
-use gateway_core::error::{ProviderError, ProviderErrorKind};
+use gateway_core::error::{ProviderDiagnostic, ProviderError, ProviderErrorKind};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AccountInfo {
-    #[serde(rename = "cloudaicompanionProject")]
+    #[serde(
+        default,
+        rename = "cloudaicompanionProject",
+        deserialize_with = "project_id"
+    )]
     pub(crate) project: String,
     pub(crate) paid_tier: Option<PaidTier>,
     pub(crate) current_tier: Option<Tier>,
+    #[serde(default)]
+    pub(crate) allowed_tiers: Vec<Tier>,
+    #[serde(default)]
+    pub(crate) ineligible_tiers: Vec<IneligibleTier>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct IneligibleTier {
+    #[serde(default)]
+    pub(crate) reason_code: Option<String>,
 }
 
 // Desktop 将 paidTier 投影为 userStatus.userTier，显示其中的 description
@@ -24,16 +39,44 @@ pub(crate) struct PaidTier {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Tier {
-    #[serde(default)]
+    #[serde(default, alias = "tierId")]
     pub(crate) id: String,
     #[serde(default)]
     pub(crate) name: String,
+    #[serde(default, rename = "isDefault", skip_serializing)]
+    pub(crate) is_default: bool,
     #[serde(
         default,
         rename = "availableCredits",
         skip_serializing_if = "Vec::is_empty"
     )]
     pub(crate) available_credits: Vec<Credit>,
+}
+
+impl AccountInfo {
+    pub(crate) fn default_allowed_tier(&self) -> Option<Tier> {
+        self.allowed_tiers
+            .iter()
+            .find(|tier| tier.is_default)
+            .cloned()
+    }
+
+    fn onboard_tier_id(&self) -> &str {
+        self.allowed_tiers
+            .iter()
+            .find(|tier| tier.is_default)
+            .map(|tier| tier.id.as_str())
+            .filter(|id| !id.trim().is_empty())
+            .unwrap_or("LEGACY")
+    }
+
+    fn ineligible_reasons(&self) -> Vec<&str> {
+        self.ineligible_tiers
+            .iter()
+            .filter_map(|tier| tier.reason_code.as_deref())
+            .filter(|reason| !reason.trim().is_empty())
+            .collect()
+    }
 }
 
 pub(crate) const GOOGLE_ONE_AI: &str = "GOOGLE_ONE_AI";
@@ -106,19 +149,56 @@ pub(crate) struct QuotaBucket {
 
 impl CloudCodeClient {
     pub(crate) async fn account_info(&self, token: &str) -> Result<AccountInfo, ProviderError> {
-        let info: AccountInfo = control(
+        let mut info: AccountInfo = control(
             self.post("loadCodeAssist", token)
                 .timeout(std::time::Duration::from_secs(15))
-                .json(&json!({"metadata":{}})),
+                .json(&json!({"metadata":{"ideType":"ANTIGRAVITY"}})),
             token,
         )
         .await?;
-        let project = &info.project;
-        if project.trim().is_empty() || project.len() > 255 || project.chars().any(char::is_control)
-        {
-            return Err(sent(ProviderErrorKind::Protocol));
+        if valid_project(&info.project) {
+            return Ok(info);
         }
+        let reasons = info.ineligible_reasons();
+        if !reasons.is_empty() {
+            return Err(sent(ProviderErrorKind::PermissionDenied).with_diagnostic(
+                ProviderDiagnostic::new(format!(
+                    "Google 未允许该账号使用 Antigravity：{}",
+                    reasons.join(", ")
+                )),
+            ));
+        }
+        let tier = info.onboard_tier_id().to_owned();
+        info.project = self.onboard_user(token, &tier).await?;
         Ok(info)
+    }
+
+    async fn onboard_user(&self, token: &str, tier_id: &str) -> Result<String, ProviderError> {
+        for _ in 0..5 {
+            let operation: OnboardUser = control(
+                self.post("onboardUser", token)
+                    .timeout(std::time::Duration::from_secs(15))
+                    .json(&json!({
+                        "tierId": tier_id,
+                        "metadata": {
+                            "ideType": "ANTIGRAVITY",
+                            "platform": "PLATFORM_UNSPECIFIED",
+                            "pluginType": "GEMINI"
+                        }
+                    })),
+                token,
+            )
+            .await?;
+            if operation.done {
+                let project = operation
+                    .project()
+                    .filter(|project| valid_project(project))
+                    .ok_or_else(|| sent(ProviderErrorKind::Protocol))?;
+                return Ok(project.to_owned());
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
+        Err(sent(ProviderErrorKind::Timeout))
     }
 
     pub(crate) async fn quota_summary(
@@ -134,4 +214,50 @@ impl CloudCodeClient {
         )
         .await
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OnboardUser {
+    #[serde(default)]
+    done: bool,
+    #[serde(default)]
+    response: Option<OnboardResponse>,
+}
+
+impl OnboardUser {
+    fn project(&self) -> Option<&str> {
+        self.response
+            .as_ref()
+            .map(|response| response.cloudaicompanion_project.as_str())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OnboardResponse {
+    #[serde(default, deserialize_with = "project_id")]
+    cloudaicompanion_project: String,
+}
+
+fn project_id<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Project {
+        Id(String),
+        Object { id: String },
+    }
+
+    Ok(Option::<Project>::deserialize(deserializer)?
+        .map(|project| match project {
+            Project::Id(id) | Project::Object { id } => id,
+        })
+        .unwrap_or_default())
+}
+
+fn valid_project(project: &str) -> bool {
+    !project.trim().is_empty() && project.len() <= 255 && !project.chars().any(char::is_control)
 }

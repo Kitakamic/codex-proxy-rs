@@ -197,7 +197,6 @@ impl GoogleOAuth {
                 "https://www.googleapis.com/auth/cloud-platform",
                 "https://www.googleapis.com/auth/cclog",
                 "https://www.googleapis.com/auth/experimentsandconfigs",
-                "https://www.googleapis.com/auth/aicode",
             ]
             .map(str::to_owned)
             .into(),

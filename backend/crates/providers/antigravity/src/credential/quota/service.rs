@@ -184,9 +184,10 @@ impl QuotaService {
             client.quota_summary(&material.access_token, &info.project),
         )
         .map_err(upstream)?;
+        let fallback_tier = info.default_allowed_tier();
         let (tier, plan_description) = match info.paid_tier {
             Some(paid) => (Some(paid.tier), paid.description),
-            None => (info.current_tier, None),
+            None => (info.current_tier.or(fallback_tier), None),
         };
         let doc = Document {
             tier,
