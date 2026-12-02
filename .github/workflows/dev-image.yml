@@ -49,6 +49,7 @@ jobs:
           target: runtime
           platforms: linux/amd64
           push: true
+          load: true
           build-args: |
             CPR_VERSION=${{ steps.metadata.outputs.version }}
             CPR_GIT_SHA=${{ github.sha }}
@@ -59,3 +60,17 @@ jobs:
             ${{ steps.metadata.outputs.image }}:dev-${{ github.sha }}
           cache-from: type=gha,scope=dev-antigravity
           cache-to: type=gha,mode=max,scope=dev-antigravity
+
+      - name: Export dev image
+        env:
+          IMAGE: ${{ steps.metadata.outputs.image }}:dev-${{ github.sha }}
+        run: docker save "$IMAGE" | gzip -1 > "$RUNNER_TEMP/cpr-dev-image.tar.gz"
+
+      - name: Upload dev image
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cpr-dev-image-${{ github.sha }}
+          path: ${{ runner.temp }}/cpr-dev-image.tar.gz
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
