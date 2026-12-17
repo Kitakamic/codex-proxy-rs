@@ -29,6 +29,7 @@ jobs:
         run: |
           echo "image=ghcr.io/${REPOSITORY,,}" >> "$GITHUB_OUTPUT"
           echo "version=$(ruby -ryaml -e 'puts YAML.load_file("release/version.yaml").fetch("version").delete_prefix("v")')" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
           echo "built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
@@ -56,6 +57,8 @@ jobs:
             CPR_BUILD_TIME=${{ steps.metadata.outputs.built_at }}
             CPR_BUILD_TYPE=source
           tags: |
+            ${{ steps.metadata.outputs.image }}:workspace-v${{ steps.metadata.outputs.version }}-${{ steps.metadata.outputs.short_sha }}
+            ${{ steps.metadata.outputs.image }}:workspace-latest
             ${{ steps.metadata.outputs.image }}:dev-antigravity
             ${{ steps.metadata.outputs.image }}:dev-${{ github.sha }}
           cache-from: type=gha,scope=dev-antigravity
