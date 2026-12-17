@@ -328,8 +328,9 @@ async fn incomplete_stream_fails_without_charging_even_with_usage() {
 #[tokio::test]
 async fn workspace_account_onboards_missing_project_with_default_tier() {
     let server = MockServer::start().await;
-    let profile =
-        profile::default_profile(&ReleaseService::new(crate::support::profile::cache()).unwrap());
+    let profile = profile::default_profile(
+        &ReleaseService::new(crate::support::profile::cache(), std::env::temp_dir()).unwrap(),
+    );
     let client = CloudCodeClient::new(&server.uri().parse().unwrap(), None, &profile).unwrap();
     Mock::given(method("POST"))
         .and(path("/v1internal:loadCodeAssist"))
@@ -370,8 +371,9 @@ async fn workspace_account_onboards_missing_project_with_default_tier() {
 #[tokio::test]
 async fn workspace_account_without_project_reports_ineligible_tier() {
     let server = MockServer::start().await;
-    let profile =
-        profile::default_profile(&ReleaseService::new(crate::support::profile::cache()).unwrap());
+    let profile = profile::default_profile(
+        &ReleaseService::new(crate::support::profile::cache(), std::env::temp_dir()).unwrap(),
+    );
     let client = CloudCodeClient::new(&server.uri().parse().unwrap(), None, &profile).unwrap();
     Mock::given(method("POST"))
         .and(path("/v1internal:loadCodeAssist"))
@@ -392,8 +394,9 @@ async fn workspace_account_without_project_reports_ineligible_tier() {
 #[tokio::test]
 async fn workspace_account_ignores_ineligible_non_default_tier_and_uses_fallback_project() {
     let server = MockServer::start().await;
-    let profile =
-        profile::default_profile(&ReleaseService::new(crate::support::profile::cache()).unwrap());
+    let profile = profile::default_profile(
+        &ReleaseService::new(crate::support::profile::cache(), std::env::temp_dir()).unwrap(),
+    );
     let client = CloudCodeClient::new(&server.uri().parse().unwrap(), None, &profile).unwrap();
     Mock::given(method("POST"))
         .and(path("/v1internal:loadCodeAssist"))
